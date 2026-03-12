@@ -1,0 +1,409 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model User {
+  id           String        @id @default(uuid())
+  clerkUserId  String        @unique // clerk user id
+  email        String        @unique
+  name         String?
+  imageUrl     String?
+  phone        String?       // For WhatsApp integration
+  currency     String        @default("KES") // KES, USD, EUR
+  timezone     String        @default("Africa/Nairobi")
+  biometricEnabled Boolean   @default(false) // Vault mode
+  familyId     String?       // Family sharing
+  healthScore  Int?          // Cached financial health score
+  lastScoreUpdate DateTime?  // When score was last calculated
+  transactions Transaction[]
+  accounts     Account[]
+  budgets      Budget[]
+  receipts     Receipt[]
+  subscriptions Subscription[]
+  chamas       ChamaMember[]
+  saccoInvestments SaccoInvestment[]
+  debts        Debt[]
+  goals        Goal[]
+  benchmarks   Benchmark[]
+  statements   Statement[]
+  pulseEmails  PulseEmail[]
+  chatSessions ChatSession[]
+  investments  Investment[]
+  categories   Category[]     // User-specific categories
+  family       Family?       @relation(fields: [familyId], references: [id])
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@map("users")
+}
+
+model Account {
+  id           String        @id @default(uuid())
+  name         String
+  type         AccountType
+  balance      Decimal       @default(0) // will ask initial balance while creating an account
+  currency     String        @default("KES") // Multi-currency support
+  isDefault    Boolean       @default(false)
+  roundUpEnabled Boolean     @default(false) // Smart savings round-ups
+  roundUpTargetId String?    // Target account for round-ups
+  userId       String
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@index([userId])
+  @@map("accounts")
+}
+
+enum AccountType {
+  CURRENT
+  SAVINGS
+  INVESTMENT
+  CASH
+}
+
+model Transaction {
+  id                String             @id @default(uuid())
+  type              TransactionType
+  amount            Decimal
+  description       String?
+  date              DateTime
+  category          String             // Keep for backward compatibility
+  categoryId        String?            // Link to dynamic category
+  receiptUrl        String?
+  mpesaReceiptNumber String?           @unique // e.g. "QG82D8F92L" to prevent double-logging
+  transactionSource  TransactionSource @default(MANUAL) // MANUAL, MPESA_STATEMENT
+  isRecurring       Boolean            @default(false)
+  recurringInterval RecurringInterval? // Only used if isRecurring is true
+  nextRecurringDate DateTime? // Next date for recurring transaction
+  lastProcessed     DateTime? // Last time this recurring transaction was processed
+  status            TransactionStatus  @default(COMPLETED)
+  userId            String
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountId         String
+  account           Account            @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  categoryLink      Category?          @relation("TransactionCategory", fields: [categoryId], references: [id])
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  @@index([userId])
+  @@index([accountId])
+  @@map("transactions")
+}
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+}
+
+enum RecurringInterval {
+  DAILY
+  WEEKLY
+  MONTHLY
+  YEARLY
+}
+
+enum TransactionStatus {
+  PENDING
+  COMPLETED
+  FAILED
+}
+
+model Budget {
+  id            String    @id @default(uuid())
+  name          String    @default("Monthly Budget")
+  amount        Decimal
+  spent         Decimal   @default(0) // Track current spending
+  lastAlertSent DateTime? // Track when the last alert was sent
+  streak        Int       @default(0) // Budget streak gamification
+  bestStreak    Int       @default(0) // Best streak record
+  rewards       Int       @default(0) // Reward points
+  userId        String    @unique
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("budgets")
+}
+
+model Statement {
+  id            String   @id @default(uuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fileName      String
+  fileUrl       String?
+  parsedData    String?  // Store raw extracted text just in case
+  status        StatementStatus @default(PENDING) // PENDING, PROCESSING, COMPLETED, FAILED
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @default(now())
+}
+
+enum StatementStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum TransactionSource {
+  MANUAL
+  MPESA_STATEMENT
+}
+
+// NEW MODELS FOR 20-POINT ROADMAP
+
+// Receipt OCR & Global Search
+model Receipt {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactionId String? @unique // Link to transaction if matched
+  fileUrl     String
+  ocrText     String?  // Extracted text from OCR
+  merchant    String?
+  amount      Decimal?
+  date        DateTime?
+  category    String?
+  isVerified  Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId])
+  @@map("receipts")
+}
+
+// Subscription Audit (Zombie Sub Hunter)
+model Subscription {
+  id            String   @id @default(uuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  description   String?
+  amount        Decimal
+  currency      String   @default("KES")
+  billingCycle  String   // "monthly", "yearly", "quarterly"
+  nextBilling   DateTime
+  isActive      Boolean  @default(true)
+  isZombie      Boolean  @default(false) // Detected as zombie subscription
+  categoryId    String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId])
+  @@map("subscriptions")
+}
+
+// Chama Goal Tracker (Social Saving)
+model Chama {
+  id          String   @id @default(uuid())
+  name        String
+  description String?
+  goalAmount  Decimal
+  currentAmount Decimal @default(0)
+  targetDate  DateTime?
+  isActive    Boolean  @default(true)
+  inviteCode  String   @unique
+  createdBy   String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("chamas")
+}
+
+model ChamaMember {
+  id         String   @id @default(uuid())
+  chamaId    String
+  chama      Chama    @relation(fields: [chamaId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role       String   @default("member") // "admin", "member"
+  contribution Decimal @default(0)
+  joinedAt   DateTime @default(now())
+
+  @@unique([chamaId, userId])
+  @@map("chama_members")
+}
+
+// Sacco Dividend Predictor
+model SaccoInvestment {
+  id            String   @id @default(uuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  saccoName     String
+  shareCount    Decimal
+  purchasePrice Decimal
+  purchaseDate  DateTime
+  currentPrice  Decimal?
+  lastDividend  Decimal?
+  dividendYield Decimal? // Calculated dividend yield
+  projectedReturn Decimal? // AI-predicted annual return
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId])
+  @@map("sacco_investments")
+}
+
+// Debt Snowball Planner
+model Debt {
+  id            String   @id @default(uuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  type          String   // "credit_card", "loan", "mortgage"
+  totalAmount   Decimal
+  currentBalance Decimal
+  interestRate  Decimal
+  minPayment    Decimal
+  dueDate       Int      // Day of month
+  isPaidOff     Boolean  @default(false)
+  payoffOrder   Int?     // Order in debt snowball
+  estimatedPayoff DateTime? // Calculated payoff date
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId])
+  @@map("debts")
+}
+
+// Smart Savings Goals
+model Goal {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  targetAmount Decimal
+  currentAmount Decimal @default(0)
+  targetDate  DateTime?
+  isCompleted Boolean  @default(false)
+  category    String   // "emergency", "vacation", "car", "education"
+  priority    String   @default("medium") // "high", "medium", "low"
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId])
+  @@map("goals")
+}
+
+// Anonymous Benchmarking
+model Benchmark {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category    String   // "savings_rate", "investment_return", "debt_ratio"
+  value       Decimal
+  percentile  Int      // User's percentile vs anonymous peers
+  createdAt   DateTime @default(now())
+
+  @@unique([userId, category])
+  @@map("benchmarks")
+}
+
+// Weekly Financial Pulse Emails
+model PulseEmail {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sentAt      DateTime @default(now())
+  weekStart   DateTime
+  weekEnd     DateTime
+  income      Decimal
+  expenses    Decimal
+  savings     Decimal
+  healthScore Int
+  insights    String[] // AI-generated insights
+  openedAt    DateTime?
+  clickedAt   DateTime?
+
+  @@index([userId])
+  @@map("pulse_emails")
+}
+
+// Ask Astro Chat Sessions
+model ChatSession {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionId   String   @unique
+  messages    ChatMessage[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("chat_sessions")
+}
+
+model ChatMessage {
+  id        String   @id @default(uuid())
+  sessionId String
+  session   ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  role      String   // "user", "assistant"
+  content   String
+  context   String?  // Relevant financial context
+  createdAt DateTime @default(now())
+
+  @@map("chat_messages")
+}
+
+// Family Sharing (Household Accounts)
+model Family {
+  id          String   @id @default(uuid())
+  name        String
+  inviteCode  String   @unique
+  createdBy   String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("families")
+}
+
+// Investment tracking for Soko Scout
+model Investment {
+  id            String   @id @default(uuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  opportunityId String
+  amount        Decimal
+  transactionId String? // Keep as reference but remove the relation
+  status        String   @default("PENDING") // PENDING, ACTIVE, COMPLETED, CANCELLED
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId])
+  @@map("investments")
+}
+
+// User-specific categories for dynamic learning
+model Category {
+  id          String           @id @default(uuid())
+  name        String
+  type        TransactionType  // INCOME or EXPENSE
+  color       String           @default("#64748b") // slate-500 default
+  icon        String           @default("MoreHorizontal")
+  description String?
+  isDefault   Boolean          @default(false) // System default vs user-created
+  isActive    Boolean          @default(true)
+  userId      String
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions Transaction[]   // Link to transactions using this category
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@unique([userId, name]) // Unique category name per user
+  @@index([userId])
+  @@map("categories")
+}
